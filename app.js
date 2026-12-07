@@ -1,11 +1,10 @@
 /* データ蔵 by Urushihara
  * バージョンを上げる時は、ここ・sw.js の VERSION・version.json の3か所を同じ値にする */
 'use strict';
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 const STORE_KEY = 'datagura.v1';
 const FORMAT_NAME = 'datagura';
 const FORMAT_VERSION = 1;
-const RAKUTEN_DEFAULT_ENDPOINT = 'https://openapi.rakuten.co.jp/ichibams/api/IchibaItem/Search/20260701';
 const MUSE_URL = 'https://muse.ai';
 
 const BUY_FROM = ['メルカリ', 'ヤフーフリマ', '店頭', 'その他'];
@@ -18,7 +17,7 @@ const LISTING_SOURCES = ['メルカリ売れた', 'メルカリ出品中', 'ヤ�
 const TRUST_ORDER = { '自分の実績': 3, '仮想の実績': 2, 'AI回答': 1 };
 
 /* ---------- エラー表示（全文） ---------- */
-const errorLog = [];
+let lastErrorText = '';
 function errToText(err) {
   if (err == null) return String(err);
   if (typeof err === 'string') return err;
@@ -32,9 +31,11 @@ function errToText(err) {
 function showError(err, context) {
   const stamp = new Date().toLocaleString('ja-JP');
   const text = '[' + stamp + '] データ蔵 v' + APP_VERSION + (context ? '\n場所: ' + context : '') + '\n' + errToText(err);
-  errorLog.push(text);
+  // 履歴は貯めず、起きたエラーの全文だけを表示する（コピー可）
+  lastErrorText = text;
   const p = document.getElementById('errorPanel');
-  document.getElementById('errorText').textContent = errorLog.join('\n\n==========\n\n');
+  document.getElementById('errorText').textContent = text;
+  const cb = document.getElementById('errCopy'); if (cb) cb.textContent = 'コピー';
   p.classList.remove('hidden');
   try { console.error(text); } catch (_) {}
 }
@@ -86,19 +87,19 @@ function defaultSettings() {
   return {
     feeRates: { 'メルカリ': 10, 'ヤフーフリマ': 5, 'eBay': 0, 'その他': 0 },
     shippingEstimate: 750,
-    minSold: 3,
-    syncSalesToMarket: true,
-    rakuten: { appId: '', accessKey: '', endpoint: RAKUTEN_DEFAULT_ENDPOINT, autoFetch: true, refreshDays: 7, ngKeyword: '中古 ジャンク' }
+    minSold: 3
   };
 }
 function emptyState() { return { formatName: FORMAT_NAME, formatVersion: FORMAT_VERSION, settings: defaultSettings(), sales: [], market: [], aiNotes: [], rakutenChecks: {} }; }
 function mergeSettings(s) {
   const d = defaultSettings();
   s = s || {};
-  return Object.assign({}, d, s, {
-    feeRates: Object.assign({}, d.feeRates, s.feeRates || {}),
-    rakuten: Object.assign({}, d.rakuten, s.rakuten || {})
+  const out = Object.assign({}, d, s, {
+    feeRates: Object.assign({}, d.feeRates, s.feeRates || {})
   });
+  // v1.1.0：楽天API設定と「実績を相場に反映」チェックは廃止（反映は常にオン）
+  delete out.rakuten; delete out.syncSalesToMarket;
+  return out;
 }
 function normalizeState(o) {
   const st = emptyState();
@@ -269,7 +270,6 @@ function render() {
     else if (currentTab === 'market') v.innerHTML = viewMarket();
     else if (currentTab === 'sales') v.innerHTML = viewSales();
     else v.innerHTML = viewSettings();
-    if (currentTab === 'summary') maybeAutoRakuten();
   } catch (e) { showError(e, '画面の表示（' + currentTab + '）'); }
 }
 function setTab(t) { currentTab = t; render(); window.scrollTo(0, 0); }
@@ -288,15 +288,11 @@ function viewSummary() {
   };
   rows = rows.slice().sort(sorters[ui.sumSort] || sorters.soldCount);
   const enough = rows.filter((r) => !r.insufficient).concat(rows.filter((r) => r.insufficient));
-  const hasRakuten = !!(S.rakuten.appId && S.rakuten.accessKey);
   let html = '<h2>自動集計</h2>';
-  html += '<div class="card small muted">相場レコード ' + state.market.length + '件・実績 ' + state.sales.length + '件から、型番（無い物は商品名）ごとに集計しています。データが変わると自動で集計し直します。'
-    + '<br>差額の目安 ＝ 売り側中央値 − 買い側中央値 − メルカリ手数料' + h(S.feeRates['メルカリ']) + '% − 送料の目安' + yen(S.shippingEstimate)
-    + '<br>売れた件数が' + h(S.minSold) + '件未満の型番は<span class="tag warn">データ不足</span>として薄く表示し、下にまとめています。</div>';
   html += '<input class="search" type="search" placeholder="型番・商品名で絞り込み" value="' + h(ui.sumQuery) + '" data-input="sumQuery">';
   html += '<div class="row" style="margin-bottom:8px"><label class="small muted">並び順 <select data-change="sumSort">'
     + [['soldCount', '売れた件数'], ['diff', '差額の目安'], ['median', '中央値'], ['rotation', '回転が速い順'], ['label', '名前']].map(([v, t]) => '<option value="' + v + '"' + (ui.sumSort === v ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>'
-    + '<span class="spacer"></span>' + (hasRakuten ? '<button class="btn small ghost" data-act="rakutenAll">楽天最安値を取得</button>' : '') + '</div>';
+    + '</div>';
   if (!rows.length) return html + '<div class="card">まだ集計できるデータがありません。「相場」タブの「読み込み」か「＋手入力」、または「実績」タブから登録してください。</div>';
   html += '<div class="tablewrap"><table><thead><tr>'
     + '<th>型番／商品名</th><th class="num">売れた件数</th><th class="num">平均</th><th class="num">中央値</th><th class="num">回転(日)</th><th class="num">出品中</th>'
@@ -386,7 +382,7 @@ function viewSales() {
 }
 
 function viewSettings() {
-  const S = state.settings, R = S.rakuten;
+  const S = state.settings;
   let bytes = 0; try { bytes = (localStorage.getItem(STORE_KEY) || '').length * 2; } catch (_) {}
   let html = '<h2>設定</h2>';
   html += '<div class="card"><h3 style="margin-top:0">データの保存と引っ越し</h3>'
@@ -396,25 +392,9 @@ function viewSettings() {
     + SELL_TO.map((k) => '<label class="f">' + k + '（%）<input type="number" inputmode="decimal" step="0.1" data-setting="fee:' + k + '" value="' + h(S.feeRates[k]) + '"></label>').join('')
     + '</div><h3>集計</h3><div class="grid2">'
     + '<label class="f">送料の目安（円）<input type="number" inputmode="numeric" data-setting="shippingEstimate" value="' + h(S.shippingEstimate) + '"></label>'
-    + '<label class="f">データ不足とする売れた件数（未満）<input type="number" inputmode="numeric" data-setting="minSold" value="' + h(S.minSold) + '"></label></div>'
-    + '<label class="chk"><input type="checkbox" data-setting="syncSalesToMarket"' + (S.syncSalesToMarket ? ' checked' : '') + '>売れた実績を相場レコード（出所「自分の実績」）にも自動で反映する</label></div>';
-  html += '<div class="card"><h3 style="margin-top:0">楽天市場API（任意・無料）</h3>'
-    + '<p class="small muted">入力すると、集計画面を開いた時に型番（無ければ商品名）で楽天市場の新品最安値を取得し、出所「楽天」の参照値として保存します。未入力でも他の機能はすべて使えます。楽天ウェブサービスのアプリ登録で、このアプリを開いているURLを許可サイトに登録してください。</p>'
-    + '<label class="f">アプリID（applicationId）<input type="text" autocomplete="off" autocapitalize="off" data-setting="rk:appId" value="' + h(R.appId) + '"></label>'
-    + '<label class="f">アクセスキー（accessKey・2026年からの新方式で必須）<input type="text" autocomplete="off" autocapitalize="off" data-setting="rk:accessKey" value="' + h(R.accessKey) + '"></label>'
-    + '<label class="f">エンドポイント<input type="url" data-setting="rk:endpoint" value="' + h(R.endpoint) + '"></label>'
-    + '<div class="grid2"><label class="f">再取得までの日数<input type="number" inputmode="numeric" data-setting="rk:refreshDays" value="' + h(R.refreshDays) + '"></label>'
-    + '<label class="f">除外キーワード<input type="text" data-setting="rk:ngKeyword" value="' + h(R.ngKeyword) + '"></label></div>'
-    + '<label class="chk"><input type="checkbox" data-setting="rk:autoFetch"' + (R.autoFetch ? ' checked' : '') + '>集計画面を開いた時に自動で取得する</label>'
-    + '<button class="btn small ghost" data-act="rakutenTest">接続テスト</button></div>';
-  html += '<div class="card"><h3 style="margin-top:0">読み込めるJSONの形</h3><div class="small muted">'
-    + '・データ蔵の「書き出し」ファイル（formatName: "datagura"）… 復元または追加<br>'
-    + '・メルコレ／フリマコレ／お試し蔵のJSON … 配列、または records / items / results などの配列を持つオブジェクト。各項目で次の名前を読み取ります：<br>'
-    + '商品名 name/title/商品名、型番 model/型番、価格 price/価格、SOLD sold/isSold/status、最初に確認した日 firstSeen、SOLDを確認した日 soldDate、出品者名 seller、出所 source、同じ品リンク sameLink（相手のidか共通の記号）、id<br>'
-    + '・取り込み時は商品名＋価格＋日付が完全一致する物を重複として数え、件数を必ず表示します（消しません）。</div></div>';
+    + '<label class="f">データ不足とする売れた件数（未満）<input type="number" inputmode="numeric" data-setting="minSold" value="' + h(S.minSold) + '"></label></div></div>';
   html += '<div class="card"><h3 style="margin-top:0">アプリ</h3><p>データ蔵 by Urushihara v' + h(APP_VERSION) + '</p>'
-    + '<p class="small muted">外部への課金は一切ありません（有料API・ポイント制なし）。</p>'
-    + '<div class="row"><button class="btn small ghost" data-act="showErrors">エラー履歴を表示</button><button class="btn small danger" data-act="wipe">全データ削除</button></div></div>';
+    + '<div class="row"><button class="btn small danger" data-act="wipe">全データ削除</button></div></div>';
   return html;
 }
 
@@ -465,7 +445,7 @@ function updateProfitBox() {
 }
 function syncSaleToMarket(s) {
   const idx = state.market.findIndex((r) => r.linkedSaleId === s.id);
-  if (!state.settings.syncSalesToMarket || s.soldPrice == null) { return; }
+  if (s.soldPrice == null) { return; } // 自分の実績は常に相場レコードへ反映（v1.1.0で固定）
   const rec = normalizeMarket(Object.assign(idx >= 0 ? state.market[idx] : { id: uid() }, {
     source: '自分の実績', name: s.name, model: s.model, price: s.soldPrice, sold: true,
     firstSeen: s.listDate || '', soldDate: s.date || today(), seller: '自分', channel: s.venue, linkedSaleId: s.id
@@ -529,8 +509,7 @@ function detailView(key) {
     + '<div><span class="small muted">楽天 新品最安</span><b>' + yen(row.rakutenPrice) + '</b></div>'
     + '</div>'
     + '<p class="small muted">信頼の優先順位：自分の実績 ＞ 仮想の実績 ＞ AI回答。売れた件数・平均・中央値は実際に売れた記録（メルカリ・ヤフーフリマ・自分の実績）だけで計算し、仮想の実績・AI回答・楽天は参考として別に表示しています。</p>'
-    + '<div class="row"><button class="btn" data-act="ai" data-key="' + h(key) + '">AI</button>'
-    + (S.rakuten.appId && S.rakuten.accessKey ? '<button class="btn ghost" data-act="rakutenOne" data-key="' + h(key) + '">楽天最安値を取得</button>' : '') + '</div>';
+    + '<div class="row"><button class="btn" data-act="ai" data-key="' + h(key) + '">AI</button></div>';
   html += '<h3>AI判断の記録</h3>' + (notes.length ? '<div class="list">' + notes.map((n) => '<div class="item"><div class="row"><b>' + h(n.date) + '</b>　上限 ' + yen(n.maxBuy) + '　売値 ' + yen(n.sellPrice) + '<span class="spacer"></span><button class="btn small ghost" data-act="delNote" data-id="' + h(n.id) + '" data-key="' + h(key) + '">削除</button></div><div class="meta" style="white-space:pre-wrap">' + h(n.reason || '') + '</div></div>').join('') + '</div>' : '<p class="small muted">まだありません。</p>');
   html += '<h3>レコード（' + recs.length + '件）</h3><div class="list">' + recs.map((r) => '<div class="item" data-act="editMarket" data-id="' + h(r.id) + '"><div class="row"><span><span class="tag">' + h(r.source) + '</span> ' + statusTag(recStatus(r, gsm)) + '</span><span class="spacer"></span><b>' + yen(r.price) + '</b></div><div class="meta">' + h(r.name) + '　' + h(r.firstSeen || '—') + (r.soldDate ? ' → ' + h(r.soldDate) : '') + '</div></div>').join('') + '</div>';
   return html;
@@ -612,110 +591,15 @@ function openAi(key, fromClick) {
     .catch((e) => { showError(e, 'クリップボードへのコピー'); });
 }
 
-/* ---------- 楽天 ---------- */
-function rakutenUrl(keyword, callback) {
-  const R = state.settings.rakuten;
-  const p = new URLSearchParams({ applicationId: R.appId.trim(), accessKey: R.accessKey.trim(), keyword, sort: '+itemPrice', hits: '10', formatVersion: '2', availability: '1' });
-  if (R.ngKeyword && R.ngKeyword.trim()) p.set('NGKeyword', R.ngKeyword.trim());
-  if (callback) { p.set('format', 'json'); p.set('callback', callback); }
-  return (R.endpoint || RAKUTEN_DEFAULT_ENDPOINT).trim() + '?' + p.toString();
-}
-function jsonp(url, cbName) {
-  return new Promise((resolve, reject) => {
-    const sc = document.createElement('script');
-    const timer = setTimeout(() => { cleanup(); reject(makeError('楽天API（JSONP）が20秒以内に応答しませんでした', 'URL: ' + maskUrl(url))); }, 20000);
-    function cleanup() { clearTimeout(timer); delete window[cbName]; sc.remove(); }
-    window[cbName] = (data) => { cleanup(); resolve(data); };
-    sc.onerror = () => { cleanup(); reject(makeError('楽天API（JSONP）の読み込みに失敗しました', 'URL: ' + maskUrl(url) + '\nアプリID・アクセスキー・許可サイト（このアプリのURL）の登録を確認してください。')); };
-    sc.src = url;
-    document.head.appendChild(sc);
-  });
-}
-function maskUrl(u) { return String(u).replace(/(accessKey=)[^&]+/, '$1***'); }
-async function rakutenSearch(keyword) {
-  const url = rakutenUrl(keyword);
-  let data;
-  try {
-    const res = await fetch(url, { method: 'GET', mode: 'cors', credentials: 'omit' });
-    const text = await res.text();
-    if (!res.ok) throw makeError('楽天APIがエラーを返しました（HTTP ' + res.status + ' ' + res.statusText + '）', 'URL: ' + maskUrl(url) + '\n応答本文:\n' + text);
-    try { data = JSON.parse(text); } catch (e) { throw makeError('楽天APIの応答をJSONとして読めませんでした: ' + e.message, '応答本文:\n' + text); }
-  } catch (e) {
-    if (e && e.detail) throw e; // HTTPエラーは全文のまま
-    // CORS などで fetch 自体が失敗した場合は JSONP で再試行
-    const cb = 'dgRakuten_' + Date.now().toString(36);
-    try { data = await jsonp(rakutenUrl(keyword, cb), cb); }
-    catch (e2) { e2.detail = (e2.detail || '') + '\n\n最初の通信（fetch）のエラー:\n' + errToText(e); throw e2; }
-  }
-  if (data && data.error) throw makeError('楽天APIエラー: ' + data.error, JSON.stringify(data, null, 2));
-  const items = (data && (data.items || data.Items)) || [];
-  const list = items.map((it) => it.item || it.Item || it).filter((it) => it && it.itemPrice != null);
-  list.sort((a, b) => a.itemPrice - b.itemPrice);
-  return { item: list[0] || null, raw: data };
-}
-async function rakutenFetchFor(row) {
-  const keyword = (row.model || row.name || '').slice(0, 60);
-  if (!keyword) return null;
-  const { item } = await rakutenSearch(keyword);
-  state.rakutenChecks[row.key] = { date: today(), found: !!item };
-  if (item) {
-    const d = today();
-    const existing = state.market.find((r) => r.source === '楽天' && recKey(r) === row.key && r.firstSeen === d);
-    const rec = normalizeMarket(Object.assign(existing || { id: uid() }, {
-      source: '楽天', name: row.model ? (row.name || item.itemName) : row.name, model: row.model || '',
-      price: toNum(item.itemPrice), sold: false, firstSeen: d, soldDate: '', seller: item.shopName || '', url: item.itemUrl || '', rakutenItemName: item.itemName || ''
-    }));
-    if (!existing) state.market.push(rec);
-  }
-  save();
-  return item;
-}
-let rakutenRunning = false;
-async function runRakutenQueue(rows, label) {
-  if (rakutenRunning) return;
-  rakutenRunning = true;
-  const banner = $('#updateBanner');
-  let done = 0, found = 0;
-  try {
-    for (const row of rows) {
-      banner.textContent = (label || '楽天最安値を取得中') + '… ' + (done + 1) + '/' + rows.length + '　' + row.label;
-      banner.classList.remove('hidden');
-      const it = await rakutenFetchFor(row);
-      done++; if (it) found++;
-      await new Promise((r) => setTimeout(r, 1200));
-    }
-    banner.textContent = '楽天の取得が終わりました：' + done + '件中 ' + found + '件で新品価格が見つかりました';
-    setTimeout(() => banner.classList.add('hidden'), 5000);
-  } catch (e) {
-    banner.classList.add('hidden');
-    showError(e, '楽天市場APIの取得（' + done + '件目まで成功）');
-  } finally {
-    rakutenRunning = false;
-    if (currentTab === 'summary') render();
-  }
-}
-let autoRakutenDone = false;
-function maybeAutoRakuten() {
-  const R = state.settings.rakuten;
-  if (autoRakutenDone || rakutenRunning || !R.autoFetch || !R.appId || !R.accessKey || !navigator.onLine) return;
-  autoRakutenDone = true; // 画面を開くたびに何度も走らないよう、起動1回につき1回
-  const days = toNum(R.refreshDays) || 7;
-  const rows = computeSummary().filter((r) => {
-    const c = state.rakutenChecks[r.key];
-    return !c || (daysBetween(c.date, today()) ?? 999) >= days;
-  }).slice(0, 15);
-  if (rows.length) setTimeout(() => runRakutenQueue(rows, '楽天最安値を自動取得中'), 800);
-}
-
 /* ---------- 取り込み ---------- */
 const FIELD = {
   name: ['name', 'title', 'itemname', 'productname', 'item_name', '商品名'],
   model: ['model', 'modelnumber', 'model_no', 'modelno', 'partnumber', '型番'],
   price: ['price', 'soldprice', 'expectedprice', 'sold_price', 'itemprice', 'saleprice', 'amount', '価格', '売れた価格', '販売価格'],
   sold: ['sold', 'outcome', 'issold', 'is_sold', 'soldout', 'sold_out', 'status', 'state', 'soldかどうか', '状態'],
-  firstSeen: ['firstseen', 'first_seen', 'firstseenat', 'firstcheckedat', 'first_checked', '最初に確認した日', 'purchasedat', 'listedat', 'listed_at', 'createdat', 'created_at', 'date', '日付'],
+  firstSeen: ['firstseen', 'first_seen', 'firstseenat', 'firstcheckedat', 'first_checked', '最初に確認した日', 'purchasedat', 'listedat', 'listed_at', 'createdat', 'created_at', 'checkedat', 'checked_at', 'fetchedat', 'fetched_at', 'capturedat', 'date', '日付'],
   soldDate: ['solddate', 'sold_date', 'soldat', 'sold_at', 'soldconfirmedat', 'soldcheckedat', 'soldを確認した日', 'sold確認日'],
-  seller: ['seller', 'sellername', 'seller_name', '出品者名', '出品者'],
+  seller: ['seller', 'sellername', 'seller_name', 'shopname', 'shop_name', 'shop', '出品者名', '出品者', 'ショップ名'],
   url: ['url', 'link', 'itemurl', 'item_url'],
   source: ['source', '出所', 'platform', 'site'],
   sameLink: ['samelink', 'sameitemlink', 'same_link', 'samegroup', 'linkid', 'linkedids', '同じ品リンク'],
@@ -766,8 +650,10 @@ function detectKind(obj, fileName) {
   if (app === 'mercolle' || app === 'メルコレ') return 'mercolle';
   if (app === 'furimacolle' || app === 'フリマコレ') return 'furimacolle';
   if (app === 'お試し蔵' || (obj && obj.virtual === true)) return 'otameshi';
+  if (/楽天レーダー|rakuten/.test(app)) return 'rakuten';
   const s = (fileName + ' ' + (obj && !Array.isArray(obj) ? JSON.stringify([obj.app, obj.appName, obj.source, obj.generator, obj.tool, obj.type]) : '')).normalize('NFKC').toLowerCase();
   if (/お試し|otameshi|仮想/.test(s)) return 'otameshi';
+  if (/楽天|rakuten/.test(s)) return 'rakuten';
   if (/フリマコレ|furimacolle|furimakore|yahoo|paypay/.test(s)) return 'furimacolle';
   if (/メルコレ|mercolle|merukore|mercari/.test(s)) return 'mercolle';
   return 'auto';
@@ -809,6 +695,7 @@ function mapImport(arr, kind, fallbackSource, labelAsModel) {
     let sold = sold0 !== undefined ? sold0 : (soldDate ? true : (kind === 'otameshi'));
     let source;
     if (kind === 'otameshi') source = '仮想の実績';
+    else if (kind === 'rakuten') { source = '楽天'; sold = false; soldDate = ''; }
     else source = sourceFrom(pick(raw, FIELD.source), sold) || (kind === 'mercolle' ? (sold ? 'メルカリ売れた' : 'メルカリ出品中') : kind === 'furimacolle' ? 'ヤフーフリマ' : fallbackSource);
     if (source === 'メルカリ出品中' && sold) source = 'メルカリ売れた';
     const rec = {
@@ -883,7 +770,7 @@ function importPreviewHtml(p) {
     + '<div class="row" style="margin-top:12px"><button class="btn" data-act="importCommit"' + (fresh.length || p.updates.length ? '' : ' disabled') + '>取り込む</button><button class="btn ghost" data-act="closeModal">やめる</button></div>';
 }
 function countBy(arr, k) { const m = {}; arr.forEach((r) => { m[r[k]] = (m[r[k]] || 0) + 1; }); return Object.entries(m).map(([a, b]) => h(a) + ' ' + b + '件').join('　'); }
-const KIND_LABEL = { auto: '自動判定', mercolle: 'メルコレ', furimacolle: 'フリマコレ', otameshi: 'お試し蔵（仮想の実績）', generic: '汎用' };
+const KIND_LABEL = { auto: '自動判定', mercolle: 'メルコレ', furimacolle: 'フリマコレ', otameshi: 'お試し蔵（仮想の実績）', rakuten: '楽天レーダー（出所「楽天」）', generic: '汎用' };
 
 async function handleFiles(files) {
   for (const file of files) {
@@ -902,10 +789,10 @@ function askRecordImport(obj, fileName) {
   pending = { obj, fileName };
   openModal('相場データの読み込み',
     '<p>ファイル：' + h(fileName) + '（' + extractArray(obj).length + '行）</p>'
-    + '<label class="f">取り込み元<select id="impKind">' + ['auto', 'mercolle', 'furimacolle', 'otameshi'].map((k) => '<option value="' + k + '"' + (k === kind ? ' selected' : '') + '>' + KIND_LABEL[k] + '</option>').join('') + '</select></label>'
+    + '<label class="f">取り込み元<select id="impKind">' + ['auto', 'mercolle', 'furimacolle', 'otameshi', 'rakuten'].map((k) => '<option value="' + k + '"' + (k === kind ? ' selected' : '') + '>' + KIND_LABEL[k] + '</option>').join('') + '</select></label>'
     + '<label class="f">出所が書かれていない行の出所<select id="impSource">' + SOURCES.map((s) => '<option>' + s + '</option>').join('') + '</select></label>'
     + '<label class="chk"><input type="checkbox" id="impLabelAsModel" checked>型番が無い行は、取り込み時の検索ワードを型番として使う（メルコレ）</label>'
-    + '<p class="small muted">お試し蔵を選ぶと、すべて出所「仮想の実績」として区別して保存します。</p>'
+    + '<p class="small muted">お試し蔵を選ぶと出所「仮想の実績」、楽天レーダーを選ぶと出所「楽天」（新品価格の参考値）として保存します。</p>'
     + '<button class="btn" data-act="importPreview">件数を確認する</button>');
 }
 function askRestore(obj, fileName) {
@@ -1080,20 +967,6 @@ function onAction(act, el, ev) {
       save(); closeModal(); render(); break;
     }
     case 'delNote': if (confirm('このAI判断の記録を削除しますか？')) { state.aiNotes = state.aiNotes.filter((n) => n.id !== el.dataset.id); save(); openModal('詳細', detailView(el.dataset.key)); render(); } break;
-    case 'rakutenAll': {
-      const rows = computeSummary();
-      if (!rows.length) return;
-      runRakutenQueue(rows.slice(0, 40), '楽天最安値を取得中'); break;
-    }
-    case 'rakutenOne': { const row = computeSummary().find((r) => r.key === el.dataset.key); closeModal(); runRakutenQueue([row]); break; }
-    case 'rakutenTest': {
-      if (!S.rakuten.appId || !S.rakuten.accessKey) { alert('アプリIDとアクセスキーを入力してください。'); return; }
-      el.disabled = true; el.textContent = 'テスト中…';
-      rakutenSearch('ニンテンドースイッチ').then(({ item }) => {
-        openModal('接続テスト', item ? '<p class="pos">接続できました。</p><p>例：' + h(item.itemName) + '　' + yen(item.itemPrice) + '（' + h(item.shopName || '') + '）</p>' : '<p>接続はできましたが、該当商品がありませんでした。</p>');
-      }).catch((e) => showError(e, '楽天API 接続テスト')).finally(() => { el.disabled = false; el.textContent = '接続テスト'; });
-      break;
-    }
     case 'import': { const fi = $('#fileInput'); fi.value = ''; fi.click(); break; }
     case 'importPreview': {
       const kind = $('#impKind').value, fb = $('#impSource').value;
@@ -1128,7 +1001,6 @@ function onAction(act, el, ev) {
       render(); break;
     }
     case 'export': exportData(); break;
-    case 'showErrors': if (errorLog.length) $('#errorPanel').classList.remove('hidden'); else alert('エラーの記録はありません。'); break;
     case 'wipe': {
       if (!confirm('全データ（実績・相場レコード・判断記録・設定）を削除します。元に戻せません。先に「書き出し」しましたか？')) return;
       if (!confirm('本当に削除しますか？')) return;
@@ -1192,10 +1064,8 @@ document.addEventListener('change', (e) => {
       const k = t.dataset.setting, S = state.settings;
       const val = t.type === 'checkbox' ? t.checked : t.value;
       if (k.startsWith('fee:')) S.feeRates[k.slice(4)] = toNum(val) ?? 0;
-      else if (k.startsWith('rk:')) { const kk = k.slice(3); S.rakuten[kk] = kk === 'refreshDays' ? (toNum(val) ?? 7) : val; if (kk === 'appId' || kk === 'accessKey') autoRakutenDone = false; }
       else if (k === 'shippingEstimate' || k === 'minSold') S[k] = toNum(val) ?? 0;
       else S[k] = val;
-      if (k === 'syncSalesToMarket' && val) state.sales.forEach(syncSaleToMarket);
       // 手数料率が変わったら自動計算の実績を再計算
       if (k.startsWith('fee:')) state.sales.forEach((s) => { if (!s.feeManual) s.fee = autoFee(s.venue, s.soldPrice); });
       save();
@@ -1206,12 +1076,21 @@ $('#fileInput').addEventListener('change', (e) => { const fs = Array.from(e.targ
 $('#modalClose').addEventListener('click', closeModal);
 $('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') closeModal(); });
 $('#errClose').addEventListener('click', () => $('#errorPanel').classList.add('hidden'));
-$('#errCopy').addEventListener('click', () => copyText(errorLog.join('\n\n==========\n\n')).then((ok) => { $('#errCopy').textContent = ok ? 'コピー済み' : 'コピー失敗'; }));
+$('#errCopy').addEventListener('click', () => copyText(lastErrorText).then((ok) => { $('#errCopy').textContent = ok ? 'コピー済み' : 'コピー失敗'; }));
 $('#btnUpdate').addEventListener('click', doUpdate);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { if (currentTab === 'summary' && $('#modal').classList.contains('hidden')) render(); checkForUpdateQuiet(); } });
 
 /* ---------- 起動 ---------- */
 $('#verLabel').textContent = 'v' + APP_VERSION;
+// v1.1.0：実績→相場の反映を常時オンにしたので、前の版で反映がオフだった実績も1回だけ相場レコードへ足す（既存データは消さない）
+try {
+  if (!localStorage.getItem('datagura.migrated.1.1.0')) {
+    const before = state.market.length;
+    state.sales.forEach((s) => { if (!state.market.some((r) => r.linkedSaleId === s.id)) syncSaleToMarket(s); });
+    if (state.market.length !== before) save();
+    localStorage.setItem('datagura.migrated.1.1.0', '1');
+  }
+} catch (e) { showError(e, 'v1.1.0 へのデータ移行（実績を相場レコードへ反映）'); }
 render();
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js').then((reg) => {
